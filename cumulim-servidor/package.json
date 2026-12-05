@@ -1,0 +1,10 @@
+{
+  "name": "cumulim-server",
+  "version": "2.0.0",
+  "private": true,
+  "description": "Servidor multiplayer do Cumulim (lobby, chat e aparência)",
+  "main": "src/index.js",
+  "scripts": { "start": "node src/index.js" },
+  "engines": { "node": ">=18" },
+  "dependencies": { "ws": "^8.18.0" }
+}
