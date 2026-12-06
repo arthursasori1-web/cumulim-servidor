@@ -27,6 +27,12 @@ function bcast(room,o,except){const m=JSON.stringify(o);for(const p of room.valu
 const pub=p=>({id:p.id,name:p.name,eq:p.eq,x:p.x,y:p.y,z:p.z,r:p.r,f:p.f,a:p.a,c:p.c,sw:p.sw,mu:p.mu,rd:p.rd,rs:p.rs,car:p.car});
 const GATE_MAX={paint:5,fight:2,cook:5,race:5};
 const QUEUE_WAIT=8;
+function finishGrp(room,gid){
+  const g=room.grps&&room.grps[gid];if(!g)return;clearTimeout(g.tm);delete room.grps[gid];
+  const arr=[...g.res.entries()].sort((a,b)=>b[1]-a[1]);
+  arr.forEach(([id],i)=>{const p=room.get(id);if(p&&p.ws.readyState===1)send(p.ws,{t:'rank',pos:i+1,n:arr.length});});
+  g.ids.forEach(id=>{const p=room.get(id);if(p&&p.gid===gid)p.gid='';});
+}
 const GATE_ANG={paint:-48,fight:-16,cook:16,race:48};
 const GATE_POS={};for(const k in GATE_ANG){const a=GATE_ANG[k]*Math.PI/180;GATE_POS[k]={x:Math.sin(a)*14,z:2-Math.cos(a)*14+2};}
 const inGate=(p,gate)=>p.a==='lobby'&&!p.c&&!p.f&&Math.abs(p.y)<2.2&&Math.hypot(p.x-GATE_POS[gate].x,p.z-GATE_POS[gate].z)<3;
@@ -46,9 +52,9 @@ wss.on('connection',(ws,req)=>{
     const now=Date.now();
     if(m.t==='hello'&&!me){
       room=pickRoom();
-      me={id:nextId++,ws,name:cleanName(m.name),eq:cleanEq(m.eq),x:0,y:0,z:8,r:0,f:0,a:'lobby',c:0,sw:0,mu:'',rd:0,rs:0,car:null,g:'',lockT:0,reqs:new Set(),mid:''};
+      me={id:nextId++,ws,name:cleanName(m.name),eq:cleanEq(m.eq),x:0,y:0,z:8,r:0,f:0,a:'lobby',c:0,sw:0,mu:'',rd:0,rs:0,car:null,g:'',lockT:0,reqs:new Set(),mid:'',gid:'',cv:num(m.cv,1000)|0};
       room.set(me.id,me);
-      send(ws,{t:'welcome',v:6,id:me.id,online:online(),players:[...room.values()].filter(p=>p!==me).map(pub)});
+      send(ws,{t:'welcome',v:8,id:me.id,online:online(),players:[...room.values()].filter(p=>p!==me).map(pub)});
       bcast(room,{t:'join',p:pub(me)},ws);
       bcast(room,{t:'sys',m:me.name+' entrou no Cumulim'},ws);
       return;
@@ -63,7 +69,7 @@ wss.on('connection',(ws,req)=>{
       me.rd=Number.isInteger(m.rd)&&m.rd>0?m.rd:0;me.rs=me.rd?Math.max(0,Math.min(3,m.rs|0)):0;
       bcast(room,{t:'pos',id:me.id,x:me.x,y:me.y,z:me.z,r:me.r,f:me.f,c:me.c,a:me.a,sw:me.sw,mu:me.mu,rd:me.rd,rs:me.rs},ws);
     }else if(m.t==='car'){
-      if(m.off){me.car=null;bcast(room,{t:'car',id:me.id,off:1},ws);return;}
+      if(m.off){if(me.car)me.car.parked=1;bcast(room,{t:'car',id:me.id,off:1},ws);return;}
       const mk=/^[\w-]{1,12}$/.test(String(m.m))?String(m.m):'hatch',kk=/^#[0-9a-fA-F]{3,8}$/.test(String(m.k))?String(m.k):'#ff7eb6';
       me.car={m:mk,k:kk,x:num(m.x,3000),y:num(m.y,3000),z:num(m.z,3000),ya:num(m.ya,10),pi:num(m.pi,3),ro:num(m.ro,3)};
       bcast(room,Object.assign({t:'car',id:me.id},me.car),ws);
@@ -71,6 +77,11 @@ wss.on('connection',(ws,req)=>{
       if(!me.mid)return;
       const o={t:'fx',s:m.s,x:num(m.x,50),ph:String(m.ph||'').slice(0,8),ty:m.ty==='slow'?'slow':'fast',dg:num(m.dg,2),bl:m.bl?1:0,hp:num(m.hp,100),ko:m.ko?1:0,hit:m.hit?{r:String(m.hit.r||'').slice(0,6),ty:m.hit.ty==='slow'?'slow':'fast'}:undefined};
       for(const p of room.values())if(p!==me&&p.mid===me.mid&&p.ws.readyState===1)send(p.ws,o);
+    }else if(m.t==='res'){
+      const g=me.gid&&room.grps&&room.grps[me.gid];if(!g||g.res.has(me.id))return;
+      g.res.set(me.id,num(m.sc,1e7));
+      if(!g.tm){const gid=me.gid,rm=room;g.tm=setTimeout(()=>finishGrp(rm,gid),20000);}
+      if(g.res.size>=g.ids.size)finishGrp(room,me.gid);
     }else if(m.t==='fend'){
       me.mid='';
     }else if(m.t==='mreq'){
@@ -94,7 +105,7 @@ wss.on('connection',(ws,req)=>{
   ws.on('close',()=>{
     clearInterval(cntT);
     const c=(ipCount.get(ip)||1)-1;if(c<=0)ipCount.delete(ip);else ipCount.set(ip,c);
-    if(me&&room){room.delete(me.id);for(const o of room.values())o.reqs.delete(me.id);bcast(room,{t:'leave',id:me.id});}
+    if(me&&room){if(me.gid&&room.grps&&room.grps[me.gid]){const g=room.grps[me.gid],gid=me.gid;g.ids.delete(me.id);g.res.delete(me.id);if(g.ids.size===0){clearTimeout(g.tm);delete room.grps[gid];}else if(g.res.size>=g.ids.size)finishGrp(room,gid);}room.delete(me.id);for(const o of room.values())o.reqs.delete(me.id);bcast(room,{t:'leave',id:me.id});}
   });
   ws.on('error',()=>{});
 });
@@ -114,9 +125,10 @@ setInterval(()=>{
       if(q.cd<=0){
         const mid=gate+'-'+now;
         mem.forEach((p,i)=>{p.lockT=now+4000;p.g='';p.mid='';p.outG=gate;
-          const o=gate==='fight'?mem[i^1]:null;
+          const o0=gate==='fight'?mem[i^1]:null,o=(o0&&p.cv>=7&&o0.cv>=7)?o0:null;
           if(o){p.mid=mid+'-'+(i>>1);send(p.ws,{t:'start',g:gate,n:2,opp:{name:o.name,eq:o.eq}});}
-          else send(p.ws,{t:'start',g:gate,n:gate==='fight'?1:n});});
+          else send(p.ws,{t:'start',g:gate,n:gate==='fight'?1:n,old:o0&&!o?1:0,rk:(gate!=='fight'&&gate!=='build'&&n>=2)?1:0});});
+        if(gate!=='fight'&&n>=2){room.grps=room.grps||{};const gid=gate+'-'+now;room.grps[gid]={ids:new Set(mem.map(p=>p.id)),res:new Map(),tm:null};mem.forEach(p=>{p.gid=gid;});}
         q.cd=-1;q.n=0;q.last='';bcast(room,{t:'queue',g:gate,n:0,cd:-1});
       }else{const key=n+'|'+Math.ceil(q.cd);if(key!==q.last){q.last=key;bcast(room,{t:'queue',g:gate,n:n,cd:Math.ceil(q.cd)});}}
     }
