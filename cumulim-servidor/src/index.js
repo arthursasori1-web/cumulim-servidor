@@ -18,13 +18,15 @@ const server=http.createServer((req,res)=>{
   res.writeHead(200,{'content-type':'text/plain; charset=utf-8','access-control-allow-origin':'*'});
   res.end('Cumulim server ok · '+online()+' online');
 });
-const wss=new WebSocketServer({server,maxPayload:8*1024});
+const wss=new WebSocketServer({server,maxPayload:16*1024});
 let nextId=1;const rooms=[];const ipCount=new Map();
 const online=()=>rooms.reduce((n,r)=>n+r.size,0);
 function pickRoom(){let r=rooms.find(x=>x.size<MAX_ROOM);if(!r){r=new Map();rooms.push(r);}return r;}
 function send(ws,o){if(ws.readyState===1)ws.send(JSON.stringify(o));}
 function bcast(room,o,except){const m=JSON.stringify(o);for(const p of room.values())if(p.ws!==except&&p.ws.readyState===1)p.ws.send(m);}
-const pub=p=>({id:p.id,name:p.name,eq:p.eq,x:p.x,y:p.y,z:p.z,r:p.r,f:p.f,a:p.a,c:p.c});
+const pub=p=>({id:p.id,name:p.name,eq:p.eq,x:p.x,y:p.y,z:p.z,r:p.r,f:p.f,a:p.a,c:p.c,sw:p.sw,mu:p.mu,rd:p.rd,rs:p.rs,car:p.car});
+const GATE_MAX={paint:5,fight:2,cook:5,race:5};
+const QUEUE_WAIT=8;
 
 wss.on('connection',(ws,req)=>{
   const origin=req.headers.origin||'';
@@ -33,15 +35,17 @@ wss.on('connection',(ws,req)=>{
   const n=(ipCount.get(ip)||0)+1;if(n>MAX_PER_IP){ws.close(1008,'muitas conexoes');return;}ipCount.set(ip,n);
   let me=null,room=null,lastPos=0,lastChat=0;ws.isAlive=true;
   ws.on('pong',()=>{ws.isAlive=true;});
+  let cnt=0;const cntT=setInterval(()=>{cnt=0;},1000);
   ws.on('message',buf=>{
+    if(++cnt>220)return;
     let m;try{m=JSON.parse(buf);}catch(e){return;}
     if(!m||typeof m.t!=='string')return;
     const now=Date.now();
     if(m.t==='hello'&&!me){
       room=pickRoom();
-      me={id:nextId++,ws,name:cleanName(m.name),eq:cleanEq(m.eq),x:0,y:0,z:8,r:0,f:0,a:'lobby',c:0};
+      me={id:nextId++,ws,name:cleanName(m.name),eq:cleanEq(m.eq),x:0,y:0,z:8,r:0,f:0,a:'lobby',c:0,sw:0,mu:'',rd:0,rs:0,car:null,g:'',lockT:0,reqs:new Set(),mid:''};
       room.set(me.id,me);
-      send(ws,{t:'welcome',id:me.id,online:online(),players:[...room.values()].filter(p=>p!==me).map(pub)});
+      send(ws,{t:'welcome',v:5,id:me.id,online:online(),players:[...room.values()].filter(p=>p!==me).map(pub)});
       bcast(room,{t:'join',p:pub(me)},ws);
       bcast(room,{t:'sys',m:me.name+' entrou no Cumulim'},ws);
       return;
@@ -51,7 +55,27 @@ wss.on('connection',(ws,req)=>{
       if(now-lastPos<40)return;lastPos=now;
       me.x=num(m.x,3000);me.y=num(m.y,3000);me.z=num(m.z,3000);me.r=num(m.r,10);me.f=m.f?1:0;me.c=m.c?1:0;
       me.a=(m.a==='lobby'||m.a==='house'||m.a==='creative')?m.a:'lobby';
-      bcast(room,{t:'pos',id:me.id,x:me.x,y:me.y,z:me.z,r:me.r,f:me.f,c:me.c,a:me.a},ws);
+      me.sw=m.sw?1:0;me.g=GATE_MAX[m.g]?m.g:'';
+      me.mu=String(m.mu||'').replace(/[^\p{L}\p{N} ._♪()-]/gu,'').slice(0,22);
+      me.rd=Number.isInteger(m.rd)&&m.rd>0?m.rd:0;me.rs=me.rd?Math.max(0,Math.min(3,m.rs|0)):0;
+      bcast(room,{t:'pos',id:me.id,x:me.x,y:me.y,z:me.z,r:me.r,f:me.f,c:me.c,a:me.a,sw:me.sw,mu:me.mu,rd:me.rd,rs:me.rs},ws);
+    }else if(m.t==='car'){
+      if(m.off){me.car=null;bcast(room,{t:'car',id:me.id,off:1},ws);return;}
+      const mk=/^[\w-]{1,12}$/.test(String(m.m))?String(m.m):'hatch',kk=/^#[0-9a-fA-F]{3,8}$/.test(String(m.k))?String(m.k):'#ff7eb6';
+      me.car={m:mk,k:kk,x:num(m.x,3000),y:num(m.y,3000),z:num(m.z,3000),ya:num(m.ya,10),pi:num(m.pi,3),ro:num(m.ro,3)};
+      bcast(room,Object.assign({t:'car',id:me.id},me.car),ws);
+    }else if(m.t==='fx'){
+      if(!me.mid)return;
+      const o={t:'fx',s:m.s,x:num(m.x,50),ph:String(m.ph||'').slice(0,8),ty:m.ty==='slow'?'slow':'fast',dg:num(m.dg,2),bl:m.bl?1:0,hp:num(m.hp,100),ko:m.ko?1:0,hit:m.hit?{r:String(m.hit.r||'').slice(0,6),ty:m.hit.ty==='slow'?'slow':'fast'}:undefined};
+      for(const p of room.values())if(p!==me&&p.mid===me.mid&&p.ws.readyState===1)send(p.ws,o);
+    }else if(m.t==='fend'){
+      me.mid='';
+    }else if(m.t==='mreq'){
+      const to=room.get(+m.to);if(!to||to===me)return;to.reqs.add(me.id);send(to.ws,{t:'mreq',from:me.id});
+    }else if(m.t==='mchunk'){
+      const to=room.get(+m.to);if(!to||!me.reqs.has(to.id))return;
+      const n=m.n|0,i=m.i|0,d=String(m.d||'');if(n<1||n>800||i<0||i>=n||d.length>8200)return;
+      send(to.ws,{t:'mchunk',from:me.id,i:i,n:n,mt:String(m.mt||'audio/mpeg').slice(0,30),d:d});
     }else if(m.t==='chat'){
       if(now-lastChat<800){send(ws,{t:'sys',m:'Calma! Espere um instante antes de mandar outra mensagem.'});return;}
       const text=String(m.m||'').replace(/\s+/g,' ').trim().slice(0,120);if(!text)return;lastChat=now;
@@ -65,10 +89,34 @@ wss.on('connection',(ws,req)=>{
     }
   });
   ws.on('close',()=>{
+    clearInterval(cntT);
     const c=(ipCount.get(ip)||1)-1;if(c<=0)ipCount.delete(ip);else ipCount.set(ip,c);
-    if(me&&room){room.delete(me.id);bcast(room,{t:'leave',id:me.id});}
+    if(me&&room){room.delete(me.id);for(const o of room.values())o.reqs.delete(me.id);bcast(room,{t:'leave',id:me.id});}
   });
   ws.on('error',()=>{});
 });
+// fila dos portais: o servidor conta quem está em cada círculo e começa o jogo para todos juntos
+setInterval(()=>{
+  const now=Date.now();
+  for(const room of rooms){
+    room.qs=room.qs||{};
+    for(const gate of Object.keys(GATE_MAX)){
+      const q=room.qs[gate]||(room.qs[gate]={cd:-1,n:0,last:''});
+      const mem=[...room.values()].filter(p=>p.g===gate&&p.a==='lobby'&&p.lockT<now&&p.ws.readyState===1);
+      const n=mem.length;
+      if(n===0){if(q.cd>=0||q.n){q.cd=-1;q.n=0;q.last='';bcast(room,{t:'queue',g:gate,n:0,cd:-1});}continue;}
+      if(q.cd<0)q.cd=n>=GATE_MAX[gate]?0:QUEUE_WAIT;else if(n>=GATE_MAX[gate])q.cd=Math.min(q.cd,0);
+      q.cd-=.25;q.n=n;
+      if(q.cd<=0){
+        const mid=gate+'-'+now;
+        mem.forEach((p,i)=>{p.lockT=now+4000;p.g='';p.mid='';
+          const o=gate==='fight'?mem[i^1]:null;
+          if(o){p.mid=mid+'-'+(i>>1);send(p.ws,{t:'start',g:gate,n:2,opp:{name:o.name,eq:o.eq}});}
+          else send(p.ws,{t:'start',g:gate,n:gate==='fight'?1:n});});
+        q.cd=-1;q.n=0;q.last='';bcast(room,{t:'queue',g:gate,n:0,cd:-1});
+      }else{const key=n+'|'+Math.ceil(q.cd);if(key!==q.last){q.last=key;bcast(room,{t:'queue',g:gate,n:n,cd:Math.ceil(q.cd)});}}
+    }
+  }
+},250);
 setInterval(()=>{for(const ws of wss.clients){if(!ws.isAlive){ws.terminate();continue;}ws.isAlive=false;ws.ping();}},25000);
 server.listen(PORT,()=>console.log('Cumulim ouvindo na porta '+PORT));
