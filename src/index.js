@@ -27,6 +27,9 @@ function bcast(room,o,except){const m=JSON.stringify(o);for(const p of room.valu
 const pub=p=>({id:p.id,name:p.name,eq:p.eq,x:p.x,y:p.y,z:p.z,r:p.r,f:p.f,a:p.a,c:p.c,sw:p.sw,mu:p.mu,rd:p.rd,rs:p.rs,car:p.car});
 const GATE_MAX={paint:5,fight:2,cook:5,race:5};
 const QUEUE_WAIT=8;
+const GATE_ANG={paint:-48,fight:-16,cook:16,race:48};
+const GATE_POS={};for(const k in GATE_ANG){const a=GATE_ANG[k]*Math.PI/180;GATE_POS[k]={x:Math.sin(a)*14,z:2-Math.cos(a)*14+2};}
+const inGate=(p,gate)=>p.a==='lobby'&&!p.c&&!p.f&&Math.abs(p.y)<2.2&&Math.hypot(p.x-GATE_POS[gate].x,p.z-GATE_POS[gate].z)<3;
 
 wss.on('connection',(ws,req)=>{
   const origin=req.headers.origin||'';
@@ -45,7 +48,7 @@ wss.on('connection',(ws,req)=>{
       room=pickRoom();
       me={id:nextId++,ws,name:cleanName(m.name),eq:cleanEq(m.eq),x:0,y:0,z:8,r:0,f:0,a:'lobby',c:0,sw:0,mu:'',rd:0,rs:0,car:null,g:'',lockT:0,reqs:new Set(),mid:''};
       room.set(me.id,me);
-      send(ws,{t:'welcome',v:5,id:me.id,online:online(),players:[...room.values()].filter(p=>p!==me).map(pub)});
+      send(ws,{t:'welcome',v:6,id:me.id,online:online(),players:[...room.values()].filter(p=>p!==me).map(pub)});
       bcast(room,{t:'join',p:pub(me)},ws);
       bcast(room,{t:'sys',m:me.name+' entrou no Cumulim'},ws);
       return;
@@ -55,7 +58,7 @@ wss.on('connection',(ws,req)=>{
       if(now-lastPos<40)return;lastPos=now;
       me.x=num(m.x,3000);me.y=num(m.y,3000);me.z=num(m.z,3000);me.r=num(m.r,10);me.f=m.f?1:0;me.c=m.c?1:0;
       me.a=(m.a==='lobby'||m.a==='house'||m.a==='creative')?m.a:'lobby';
-      me.sw=m.sw?1:0;me.g=GATE_MAX[m.g]?m.g:'';
+      me.sw=m.sw?1:0;me.g=GATE_MAX[m.g]?m.g:'';me.u=m.u?1:0;
       me.mu=String(m.mu||'').replace(/[^\p{L}\p{N} ._♪()-]/gu,'').slice(0,22);
       me.rd=Number.isInteger(m.rd)&&m.rd>0?m.rd:0;me.rs=me.rd?Math.max(0,Math.min(3,m.rs|0)):0;
       bcast(room,{t:'pos',id:me.id,x:me.x,y:me.y,z:me.z,r:me.r,f:me.f,c:me.c,a:me.a,sw:me.sw,mu:me.mu,rd:me.rd,rs:me.rs},ws);
@@ -102,14 +105,15 @@ setInterval(()=>{
     room.qs=room.qs||{};
     for(const gate of Object.keys(GATE_MAX)){
       const q=room.qs[gate]||(room.qs[gate]={cd:-1,n:0,last:''});
-      const mem=[...room.values()].filter(p=>p.g===gate&&p.a==='lobby'&&p.lockT<now&&p.ws.readyState===1);
+      for(const p of room.values())if(p.outG&&p.g!==p.outG&&!inGate(p,p.outG))p.outG='';
+      const mem=[...room.values()].filter(p=>!p.u&&p.outG!==gate&&(p.g===gate||inGate(p,gate))&&p.a==='lobby'&&p.lockT<now&&p.ws.readyState===1);
       const n=mem.length;
       if(n===0){if(q.cd>=0||q.n){q.cd=-1;q.n=0;q.last='';bcast(room,{t:'queue',g:gate,n:0,cd:-1});}continue;}
       if(q.cd<0)q.cd=n>=GATE_MAX[gate]?0:QUEUE_WAIT;else if(n>=GATE_MAX[gate])q.cd=Math.min(q.cd,0);
       q.cd-=.25;q.n=n;
       if(q.cd<=0){
         const mid=gate+'-'+now;
-        mem.forEach((p,i)=>{p.lockT=now+4000;p.g='';p.mid='';
+        mem.forEach((p,i)=>{p.lockT=now+4000;p.g='';p.mid='';p.outG=gate;
           const o=gate==='fight'?mem[i^1]:null;
           if(o){p.mid=mid+'-'+(i>>1);send(p.ws,{t:'start',g:gate,n:2,opp:{name:o.name,eq:o.eq}});}
           else send(p.ws,{t:'start',g:gate,n:gate==='fight'?1:n});});
